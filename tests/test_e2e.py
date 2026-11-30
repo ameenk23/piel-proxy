@@ -1,7 +1,7 @@
 import json
 from unittest.mock import AsyncMock, patch, MagicMock
 from fastapi.testclient import TestClient
-from piel.server import app, ledger
+from piel.server import app
 from piel.ledger import AuditLedger
 
 client = TestClient(app)
@@ -26,7 +26,7 @@ def _mock_llm_response(content: str, prompt_tokens: int = 100):
 @patch("litellm.acompletion", new_callable=AsyncMock)
 @patch("piel.server.get_dynamic_context_limit", new_callable=AsyncMock)
 def test_e2e_compaction_pinning_and_cryptographic_verification(mock_limit, mock_acompletion):
-    mock_limit.return_value = 200  # Small context window to trigger 75% compaction immediately
+    mock_limit.return_value = 200
     mock_acompletion.side_effect = [
         _mock_llm_response('{"completed": ["step1"], "next": "step2"}', prompt_tokens=50),
         _mock_llm_response("Continuing step 2 with pinned rule intact.", prompt_tokens=90),
@@ -50,17 +50,74 @@ def test_e2e_compaction_pinning_and_cryptographic_verification(mock_limit, mock_
     assert "X-PIEL-Checkpoint-Hash" in res.headers
     assert "X-PIEL-Checkpoint-Sig" in res.headers
 
-    # Verify the pinned rule was preserved in the forwarded upstream call
     forwarded_messages = mock_acompletion.call_args_list[1].kwargs["messages"]
     assert any("Never share PII outside EU servers." in m["content"] for m in forwarded_messages)
 
-    # Verify cryptographic audit chain via API
     verify_res = client.get("/v1/audit/e2e-session-1/verify")
     assert verify_res.status_code == 200
     assert verify_res.json()["valid"] is True
 
-    # Prove tamper detection works offline
     receipt = client.get("/v1/audit/e2e-session-1").json()
     tampered = json.loads(json.dumps(receipt))
     tampered["checkpoints"][0]["state_json"] += " "
     assert AuditLedger.verify_receipt(tampered)["valid"] is False
+
+
+@patch("litellm.acompletion", new_callable=AsyncMock)
+@patch("piel.server.get_dynamic_context_limit", new_callable=AsyncMock)
+def test_session_isolation_ephemeral_and_strict(mock_limit, mock_acompletion, monkeypatch):
+    mock_limit.return_value = 8192
+    mock_acompletion.return_value = _mock_llm_response("ok", prompt_tokens=10)
+
+    r1 = client.post("/v1/chat/completions", json={"model": "ollama/qwen3:8b", "messages": [{"role": "user", "content": "hi"}]})
+    r2 = client.post("/v1/chat/completions", json={"model": "ollama/qwen3:8b", "messages": [{"role": "user", "content": "hi"}]})
+    assert r1.status_code == 200
+    assert r1.headers["X-Session-ID"].startswith("ephemeral-")
+    assert r1.headers["X-Session-ID"] != r2.headers["X-Session-ID"]
+
+    monkeypatch.setenv("PIEL_REQUIRE_SESSION_ID", "true")
+    r3 = client.post("/v1/chat/completions", json={"model": "ollama/qwen3:8b", "messages": [{"role": "user", "content": "hi"}]})
+    assert r3.status_code == 400
+
+
+@patch("litellm.acompletion", new_callable=AsyncMock)
+@patch("piel.server.get_dynamic_context_limit", new_callable=AsyncMock)
+def test_proxy_client_auth_guard(mock_limit, mock_acompletion, monkeypatch):
+    mock_limit.return_value = 8192
+    mock_acompletion.return_value = _mock_llm_response("ok", prompt_tokens=10)
+    monkeypatch.setenv("PIEL_PROXY_KEY", "secret-proxy-token")
+
+    unauth = client.post("/v1/chat/completions", json={"model": "ollama/qwen3:8b", "messages": [{"role": "user", "content": "hi"}]})
+    assert unauth.status_code == 401
+
+    auth = client.post(
+        "/v1/chat/completions",
+        json={"model": "ollama/qwen3:8b", "messages": [{"role": "user", "content": "hi"}]},
+        headers={"X-PIEL-Key": "secret-proxy-token"},
+    )
+    assert auth.status_code == 200
+
+
+@patch("litellm.acompletion", new_callable=AsyncMock)
+@patch("piel.server.get_dynamic_context_limit", new_callable=AsyncMock)
+def test_anthropic_streaming_and_midstream_error(mock_limit, mock_acompletion):
+    mock_limit.return_value = 8192
+
+    async def fake_stream():
+        c1 = MagicMock()
+        c1.model_dump.return_value = {"choices": [{"delta": {"content": "Hello "}}]}
+        yield c1
+        raise RuntimeError("Upstream connection reset")
+
+    mock_acompletion.return_value = fake_stream()
+
+    res = client.post(
+        "/v1/messages",
+        json={"model": "claude-sonnet-4-6", "stream": True, "messages": [{"role": "user", "content": "Hi"}]},
+        headers={"X-Session-ID": "anth-stream-1"},
+    )
+    assert res.status_code == 200
+    assert "event: message_start" in res.text
+    assert "Hello " in res.text
+    assert "event: error" in res.text
+    assert "Upstream connection reset" in res.text

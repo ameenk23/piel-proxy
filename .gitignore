@@ -1,8 +1,12 @@
-.venv/
+.idea/
 __pycache__/
+*.py[cod]
 *.egg-info/
+dist/
+build/
 .pytest_cache/
 *.db
+*.db-wal
+*.db-shm
 *.key
-receipt.json
-.DS_Store
+receipt*.json
