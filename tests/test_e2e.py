@@ -1,12 +1,21 @@
 import json
+import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 from fastapi.testclient import TestClient
-from piel.server import app
+import piel.server as server_mod
 from piel.ledger import AuditLedger
 
-client = TestClient(app)
+client = TestClient(server_mod.app)
 
+@pytest.fixture(autouse=True)
 
+def isolated_ledger(tmp_path, monkeypatch):
+    test_ledger = AuditLedger(
+        db_path=str(tmp_path / "test_ledger.db"),
+        key_path=str(tmp_path / "test_ed25519.key"),
+    )
+    monkeypatch.setattr(server_mod, "ledger", test_ledger)
+    return test_ledger
 def _mock_llm_response(content: str, prompt_tokens: int = 100):
     msg = MagicMock()
     msg.content = content
