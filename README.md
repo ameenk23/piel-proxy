@@ -11,6 +11,7 @@ Agent / SDK (OpenAI, Anthropic, Claude Code, Ollama)
 ┌────────────────────────────────────────────────────────┐
 │  PIEL Proxy                                            │
 │  ├─ Dynamic context introspection (Ollama / LiteLLM)   │
+│  ├─ Strict session isolation & per-session locking     │
 │  ├─ Constraint pinning (zero system/rule decay)        │
 │  ├─ 75% threshold compaction -> RFC 8785 Canonical JSON│
 │  └─ SHA-256 hash chain + Ed25519 handoff signatures    │
@@ -74,6 +75,8 @@ piel verify receipt.json
 | `PIEL_COMPACT_THRESHOLD` | `0.75` | Context utilization trigger (`0.0`–`1.0`) |
 | `PIEL_EXTRACTOR_MODEL` | *(active model)* | Model used for structured state extraction |
 | `PIEL_DEFAULT_CTX` | `8192` | Fallback context limit if introspection fails |
+| `PIEL_PROXY_KEY` | *(unset)* | Optional shared secret required via `X-PIEL-Key` header |
+| `PIEL_REQUIRE_SESSION_ID` | `false` | Reject requests missing `X-Session-ID` (`400`) instead of assigning ephemeral UUIDs |
 | `OLLAMA_API_BASE` | `http://localhost:11434` | Upstream Ollama host |
 | `PIEL_DB_PATH` | `piel_ledger.db` | SQLite ledger path |
 | `PIEL_KEY_PATH` | `piel_ed25519.key` | Ed25519 private key path |
@@ -81,10 +84,10 @@ piel verify receipt.json
 ## Endpoints
 
 - `POST /v1/chat/completions` — OpenAI-compatible ingress (streaming & non-streaming)
-- `POST /v1/messages` — Native Anthropic Messages ingress
+- `POST /v1/messages` — Native Anthropic Messages ingress (streaming & non-streaming)
 - `GET /v1/audit/{session_id}` — Export signed JSON receipt
 - `GET /v1/audit/{session_id}/verify` — Verify session hash chain & Ed25519 signatures
-- `GET /health` — Liveness & active Ed25519 public key
+- `GET /health` — Liveness, auth status & active Ed25519 public key
 
 ## Test
 
